@@ -13,7 +13,7 @@ Pi extension to keep context usage near a configurable soft limit with a `/max-c
 
 Status visibility does not affect auto-compaction. The preference lasts for the current Pi process and resets to shown on restart. Status info is only displayed when a soft limit is set.
 
-When enabled, the extension auto-compacts after a prompt finishes if context usage approaches the configured limit. A prompt that triggers compaction is held and replayed afterward, with skill and prompt-template expansion preserved. While compaction is running, Pi's interactive UI queues new submissions; the extension also holds input events delivered before its compaction callback completes. RPC/API clients must wait for compaction to finish before submitting prompts, as Pi rejects those submissions before extension input handlers run.
+When enabled, the extension auto-compacts after a prompt finishes if context usage approaches the configured limit. Setting a limit while Pi is busy, for example during a running compaction, doesn't interrupt it; the extension compacts at the next idle point instead. A prompt that triggers compaction is held and replayed afterward, with skill and prompt-template expansion preserved. While compaction is running, Pi's interactive UI queues new submissions; the extension also holds input events delivered before its compaction callback completes. RPC/API clients must wait for compaction to finish before submitting prompts, as Pi rejects those submissions before extension input handlers run.
 
 This is a soft limit: Pi's compaction settings, current model, system prompt, tools, and recent messages determine the final context size.
 

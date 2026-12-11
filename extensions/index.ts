@@ -287,7 +287,14 @@ export default function (pi: ExtensionAPI) {
 				`Max context soft limit set to ${fmt(parsed)} (${parsed.toLocaleString()} tokens). Will auto-compact near this limit.`,
 				"info",
 			);
-			startCompaction(ctx, "compacting after setting a lower limit...");
+
+			// ctx.compact() aborts whatever Pi is doing, including a running compaction.
+			// While busy, leave it to the agent_end and input handlers.
+			if (ctx.isIdle()) {
+				startCompaction(ctx, "compacting after setting a lower limit...");
+			} else if (getCompactionDecision(ctx).shouldCompact) {
+				notify(ctx, "Context is above the new limit; will compact once Pi is idle.", "info");
+			}
 		},
 	});
 
