@@ -8,6 +8,7 @@ const MAX_BUFFER_TOKENS = 16_384;
 type PendingUserInput = {
 	text: string;
 	images?: ImageContent[];
+	expandPromptTemplates: boolean;
 };
 
 export default function (pi: ExtensionAPI) {
@@ -17,6 +18,7 @@ export default function (pi: ExtensionAPI) {
 	let lastCompactionStartedAtTokens: number | null = null;
 	let pendingUserInputs: PendingUserInput[] = [];
 	let sessionGeneration = 0;
+	let idleCompactionTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// Parse token values like "256k", "128000", "1.5m".
 	function parseTokenValue(input: string): number | undefined {
@@ -130,6 +132,8 @@ export default function (pi: ExtensionAPI) {
 		pendingUserInputs.push({
 			text: event.text,
 			images: event.images ? [...event.images] : undefined,
+			// Interactive input is expanded after input handlers; extension messages default to raw text.
+			expandPromptTemplates: event.source !== "extension",
 		});
 	}
 
@@ -142,7 +146,7 @@ export default function (pi: ExtensionAPI) {
 		for (let i = 0; i < queued.length; i++) {
 			try {
 				pi.sendUserMessage(contentForPendingInput(queued[i]), {
-					expandPromptTemplates: true,
+					expandPromptTemplates: queued[i].expandPromptTemplates,
 					deliverAs: i === 0 ? undefined : "followUp",
 				});
 			} catch (error) {
@@ -269,16 +273,15 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// If a prompt arrives while compaction is needed or in progress, hold it and replay it after compaction.
+	// Extension messages are held too: Pi rejects prompts while compacting, and extensions such as
+	// goal runners send their next prompt right after a run settles.
 	pi.on("input", (event, ctx) => {
-		if (event.source === "extension") {
-			return { action: "continue" };
-		}
-
+		const fromUser = event.source !== "extension";
 		updateStatus(ctx);
 
 		if (compactionInFlight) {
 			enqueueUserInput(event);
-			notify(ctx, "Context compaction is still running; queued your message.", "info");
+			if (fromUser) notify(ctx, "Context compaction is still running; queued your message.", "info");
 			return { action: "handled" };
 		}
 
@@ -289,7 +292,7 @@ export default function (pi: ExtensionAPI) {
 		const pendingStart = pendingUserInputs.length;
 		enqueueUserInput(event);
 		if (startCompaction(ctx, "compacting before processing your message...")) {
-			notify(ctx, "Queued your message until compaction finishes.", "info");
+			if (fromUser) notify(ctx, "Queued your message until compaction finishes.", "info");
 			return { action: "handled" };
 		}
 
@@ -297,10 +300,32 @@ export default function (pi: ExtensionAPI) {
 		return { action: "continue" };
 	});
 
-	// After each completed prompt, compact while idle if the soft limit was crossed.
+	function clearIdleCompactionTimer() {
+		if (idleCompactionTimer === undefined) return;
+		clearTimeout(idleCompactionTimer);
+		idleCompactionTimer = undefined;
+	}
+
 	pi.on("agent_end", async (_event, ctx) => {
 		updateStatus(ctx);
-		startCompaction(ctx, "compacting while idle before the next prompt...");
+	});
+
+	// Compact while idle once a run has fully settled. At agent_end the run is still active, and
+	// ctx.compact() aborts it, so other extensions see the run as interrupted. Waiting one more task
+	// lets prompts that extensions send from agent_settled reach the input handler first.
+	pi.on("agent_settled", (_event, ctx) => {
+		updateStatus(ctx);
+		clearIdleCompactionTimer();
+		const generation = sessionGeneration;
+		idleCompactionTimer = setTimeout(() => {
+			idleCompactionTimer = undefined;
+			if (generation !== sessionGeneration || !ctx.isIdle()) return;
+			startCompaction(ctx, "compacting while idle before the next prompt...");
+		}, 0);
+	});
+
+	pi.on("session_shutdown", async () => {
+		clearIdleCompactionTimer();
 	});
 
 	pi.on("model_select", async (_event, ctx) => {
@@ -313,6 +338,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		sessionGeneration++;
+		clearIdleCompactionTimer();
 		compactionInFlight = false;
 		lastCompactionStartedAtTokens = null;
 		pendingUserInputs = [];
