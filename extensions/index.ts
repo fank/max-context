@@ -303,6 +303,12 @@ export default function (pi: ExtensionAPI) {
 		startCompaction(ctx, "compacting while idle before the next prompt...");
 	});
 
+	// A run can last many turns without any other event, so refresh the status after each turn.
+	// Pi has saved the turn's messages by now, so usage includes them.
+	pi.on("turn_end", (_event, ctx) => {
+		updateStatus(ctx);
+	});
+
 	pi.on("model_select", async (_event, ctx) => {
 		updateStatus(ctx);
 	});

@@ -11,9 +11,10 @@ function harness() {
 	const commands = new Map();
 	const compactions = [];
 	const delivered = [];
-	const state = { tokens: 100_000, idle: true };
+	const state = { tokens: 100_000, idle: true, status: undefined };
 	const ctx = {
 		hasUI: false,
+		ui: { setStatus: (_id, text) => (state.status = text), notify: () => {} },
 		getContextUsage: () => ({ tokens: state.tokens, contextWindow: 200_000 }),
 		isIdle: () => state.idle,
 		compact: (options) => compactions.push(options),
@@ -24,7 +25,7 @@ function harness() {
 		sendUserMessage: (content) => delivered.push(content),
 	});
 	return {
-		state, compactions, delivered,
+		state, ctx, compactions, delivered,
 		command: (args) => commands.get("max-context").handler(args, ctx),
 		emit: (event, data = {}) => handlers.get(event)(data, ctx),
 		input: (text, images) => handlers.get("input")({ text, images, source: "interactive" }, ctx),
@@ -76,6 +77,19 @@ test("queues busy compaction input and preserves images, including after disabli
 	assert.deepEqual(h.delivered, []);
 	h.compactions[0].onComplete({ estimatedTokensAfter: 20_000 });
 	assert.deepEqual(h.delivered, [[{ type: "text", text: "inspect this" }, image], "then explain"]);
+});
+
+test("refreshes the status after each turn of a long run", async () => {
+	const h = harness();
+	h.ctx.hasUI = true;
+	h.state.tokens = 1000;
+	await h.command("100k");
+	assert.match(h.state.status, /^ctx 1\.0%\/100k/);
+	h.state.idle = false;
+	h.state.tokens = 120_000;
+	await h.emit("turn_end");
+	assert.match(h.state.status, /^ctx 120\.0%\/100k/);
+	assert.equal(h.compactions.length, 0, "a turn boundary must not compact mid-run");
 });
 
 test("session switches reset retry state and ignore stale compaction callbacks", async () => {
